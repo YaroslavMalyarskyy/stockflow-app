@@ -1,5 +1,11 @@
-// === 1. Firebase Configuration & Initialization ===
-// REPLACE WITH YOUR ACTUAL FIREBASE CONFIG FROM THE CONSOLE
+// Import the functions you need from the SDKs you need
+import { initializeApp } from "firebase/app";
+import { getAnalytics } from "firebase/analytics";
+// TODO: Add SDKs for Firebase products that you want to use
+// https://firebase.google.com/docs/web/setup#available-libraries
+
+// Your web app's Firebase configuration
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
 const firebaseConfig = {
   apiKey: "AIzaSyAZOCA3OhbKFhiMfJ6c1vzMVHh08L5n0mU",
   authDomain: "tetsstockflow.firebaseapp.com",
@@ -12,229 +18,202 @@ const firebaseConfig = {
 };
 
 // Initialize Firebase
-firebase.initializeApp(firebaseConfig);
-const database = firebase.database();
+const app = initializeApp(firebaseConfig);
+const analytics = getAnalytics(app);
 
-// Firebase Realtime Database References
-const itemsRef = database.ref('items');               // Master list of all items
-const currentRestockRef = database.ref('currentRestock'); // The single active restock
-const restockHistoryRef = database.ref('restockHistory'); // History of completed restocks
+// Firebase Database References
+const db = firebase.database();
+const currentRestockRef = db.ref('currentRestock');
+const restockHistoryRef = db.ref('restockHistory');
+const itemsRef = db.ref('items'); // Master list of items
 
-// === 2. DOM Elements ===
+// --- DOM Element References ---
+const currentRestockScreen = document.getElementById('current-restock-screen');
+const selectItemsScreen = document.getElementById('select-items-screen');
 const historyButton = document.getElementById('historyButton');
-const actionButton = document.getElementById('actionButton');
+const plusButton = document.getElementById('plusButton'); // Renamed from itemsButton
 const currentRestockHeader = document.getElementById('currentRestockHeader');
-const restockItemsList = document.getElementById('restockItemsList');
 const noRestockMessage = document.getElementById('noRestockMessage');
 const noItemsMessage = document.getElementById('noItemsMessage');
-
+const restockItemsList = document.getElementById('restockItemsList');
 const restockFooter = document.getElementById('restockFooter');
-//const itemsButton = document.getElementById('itemsButton');
 const shareButton = document.getElementById('shareButton');
-const finishButton = document.getElementById('finishButton');
+const moveToHistoryButton = document.getElementById('moveToHistoryButton'); // Renamed from finishButton
 
-const historyOffcanvas = new bootstrap.Offcanvas(document.getElementById('historyOffcanvas'));
+// References for the new select-items-screen
+const unselectedItemsList = document.getElementById('unselectedItemsList'); // This will hold items to choose from
+const addNewMasterItemButton = document.getElementById('addNewMasterItemButton');
+const nextButton = document.getElementById('nextButton');
+
+// References for the new master item modal
+const newMasterItemModalElement = document.getElementById('newMasterItemModal');
+const newMasterItemModal = new bootstrap.Modal(newMasterItemModalElement);
+const newMasterItemNameInput = document.getElementById('newMasterItemNameInput');
+const newMasterItemCodeNameInput = document.getElementById('newMasterItemCodeNameInput');
+const newMasterItemCategorySelect = document.getElementById('newMasterItemCategorySelect');
+const newMasterItemAmountInput = document.getElementById('newMasterItemAmountInput');
+const saveNewMasterItemButton = document.getElementById('saveNewMasterItemButton');
+
+// History Offcanvas
+const historyOffcanvasElement = document.getElementById('historyOffcanvas');
+const historyOffcanvas = new bootstrap.Offcanvas(historyOffcanvasElement);
 const historyList = document.getElementById('historyList');
 const noHistoryMessage = document.getElementById('noHistoryMessage');
 
-const itemsModal = new bootstrap.Modal(document.getElementById('itemsModal'));
-const allItemsList = document.getElementById('allItemsList');
-const newItemNameInput = document.getElementById('newItemNameInput');
-const newItemCodeNameInput = document.getElementById('newItemCodeNameInput');
-const newItemAmountInput = document.getElementById('newItemAmountInput');
-const addNewItemAndOptionalSelect = document.getElementById('addNewItemAndOptionalSelect');
-const addSelectedItemsBtn = document.getElementById('addSelectedItemsBtn');
+// Toast Element
+const toastLiveExample = document.getElementById('liveToast');
+const toastBootstrap = bootstrap.Toast.getOrCreateInstance(toastLiveExample);
 
-// Get a reference to the button that opens the modal
-const itemsButton = document.getElementById('itemsButton'); // Make sure this is globally accessible
+// --- Global State Variables ---
+let currentActiveRestockData = null; // Data for the restock currently displayed or in progress
+let allAvailableItems = {}; // Master list of all items fetched from Firebase 'items' node
+let currentViewMode = 'no_restock'; // Tracks what's currently displayed: 'no_restock', 'current_live_restock', 'historical_initial', 'historical_static', 'selecting_items'
+let justFinishedRestock = false; // Flag to handle UI after finishing a restock
 
-// Listen for the Bootstrap modal's 'hidden' event
-const itemsModalElement = document.getElementById('itemsModal'); // Get the raw DOM element for the modal
-itemsModalElement.addEventListener('hidden.bs.modal', function () {
-    // When the modal is completely hidden, return focus to the button that opened it
-    if (itemsButton) { // Check if the button exists
-        itemsButton.focus();
+// --- NEW GLOBAL STATE FOR SELECTION PROCESS ---
+// temporarySelectedItems: Stores items selected in the 'select-items-screen' before committing to currentRestock
+// Keys are item IDs, values are { name: ..., amount: ..., checked: ... }
+let temporarySelectedItems = {};
+// temporaryNewMasterItems: Stores newly created master items (not yet in 'items' node) during the selection process
+// Keys are temporary IDs, values are { name: ..., codeName: ..., category: ... }
+let temporaryNewMasterItems = {};
+// --- END NEW GLOBAL STATE ---
+
+// Listener detachment function for current restock (will be redefined below)
+let detachCurrentRestockListener = null;
+
+
+// --- Core Functions ---
+
+/**
+ * Initializes the app by fetching the current restock status and master items.
+ */
+function initializeApp() {
+    // Hide all screens initially, then show the correct one
+    currentRestockScreen.classList.add('d-none');
+    selectItemsScreen.classList.add('d-none');
+
+    currentRestockRef.once('value', (currentSnap) => {
+        if (currentSnap.exists() && currentSnap.val() !== null) {
+            currentActiveRestockData = currentSnap.val();
+            renderCurrentRestock(currentActiveRestockData);
+        } else {
+            // If no active 'currentRestock', always display the 'no restock' message.
+            // We no longer display historical restock on initial load.
+            currentActiveRestockData = null;
+            renderCurrentRestock(null);
+        }
+        // Always show the current restock screen after initialization
+        currentRestockScreen.classList.remove('d-none');
+
+        attachCurrentRestockLiveListener();
+        setupGlobalEventListeners(); // Changed from setupActionButtonListener to be more encompassing
+        fetchAllMasterItems(); // Ensure master items are fetched
+    }, (error) => {
+        console.error("Error fetching current restock on initial load:", error);
+        currentActiveRestockData = null;
+        renderCurrentRestock(null);
+        currentRestockScreen.classList.remove('d-none'); // Show the screen even on error
+        attachCurrentRestockLiveListener();
+        setupGlobalEventListeners();
+        fetchAllMasterItems();
+    });
+}
+
+/**
+ * Fetches all master items from Firebase.
+ */
+function fetchAllMasterItems() {
+    itemsRef.once('value', (snapshot) => {
+        allAvailableItems = snapshot.val() || {};
+        console.log("Master items list updated:", allAvailableItems);
+    }, (error) => {
+        console.error("Error fetching master items:", error);
+    });
+}
+
+/**
+ * Attaches a live listener to the current restock.
+ */
+function attachCurrentRestockLiveListener() {
+    // Detach any existing listener first to prevent duplicates
+    if (detachCurrentRestockListener) {
+        detachCurrentRestockListener();
     }
-});
 
-// Listen for the 'shown.bs.modal' event (when the modal has completely finished its opening transition)
-//const itemsModalElement = document.getElementById('itemsModal');
-
-itemsModalElement.addEventListener('shown.bs.modal', function () {
-    // Find the very first amount input field inside the modal
-    const firstAmountInput = allItemsList.querySelector('.item-amount-input');
-    if (firstAmountInput) {
-        firstAmountInput.focus();
-        // You can also try to select its content, though typically not needed for number inputs
-        // firstAmountInput.select();
-    }
-});
-
-
-// --- New Global Event Listener for input changes in the modal ---
-const allItemsListElement = document.getElementById('allItemsList'); // Ensure this is a global const
-
-if (allItemsListElement) { // Check if element exists before attaching
-    allItemsListElement.addEventListener('input', (e) => {
-        // Check if the event target is an input with the class 'item-amount-input'
-        if (e.target.classList.contains('item-amount-input')) {
-            const amountInput = e.target;
-            const listItem = amountInput.closest('.item-row'); // Get the parent <li> element
-            const amount = parseInt(amountInput.value, 10);
-
-            if (listItem) { // Ensure listItem is found
-                if (amount > 0) {
-                    listItem.classList.add('selected');
-                } else {
-                    listItem.classList.remove('selected');
-                }
-            }
+    const listenerFunction = currentRestockRef.on('value', (snapshot) => {
+        const data = snapshot.val();
+        if (currentViewMode !== 'historical_static') { // Only update live view if not viewing history
+            currentActiveRestockData = data;
+            renderCurrentRestock(data);
+            setupGlobalEventListeners(); // Re-evaluate action button state
+        }
+    }, (error) => {
+        console.error("Error fetching current restock (live listener):", error);
+        if (currentViewMode !== 'historical_static') {
+            currentActiveRestockData = null;
+            renderCurrentRestock(null);
+            setupGlobalEventListeners();
         }
     });
-}
-// --- End New Global Event Listener ---
 
-
-
-// Global references for action button listeners
-const handleStartNewRestock = () => startNewRestock();
-const handleResetCurrentRestock = () => resetCurrentRestock();
-
-// Global variable to track the current display mode
-let currentViewMode = 'no_restock'; // Default state on page load
-
-// Global flag to indicate if a restock was just finished
-let justFinishedRestock = false;
-
-
-
-// === 3. Global State Variables ===
-let currentActiveRestockData = null; // Stores the data of the active restock
-let allAvailableItems = {};          // Stores the master list of all items
-let currentRestockLiveListener = null; // Holds the reference to the live listener function
-
-// === 4. Initial Data Population (Run once, or via admin tool) ===
-// You would typically run this once to populate your initial 60+ items.
-// For demonstration, let's create a function you can call if needed.
-function populateInitialItems() {
-    const initialItems = [
-        "Ice", "Small water (still)", "Big water", "Semi-skimmed milk", "Skimmed milk", "Whole milk",
-        "Puring cream", "Almond milk", "Coconut milk", "Oat milk", "Soy milk", "Vanilla syrup",
-        "Caramel syrup", "Brown sugar syrup", "Hazelnut syrup", "Chai", "Mascarpone sauce",
-        "Strawberry sauce", "White mocha", "Lemonade", "Cool lime base", "Strawberry acai base",
-        "Melon perls base", "Dragon fruit base", "Coffee base", "Cream base", "Whipped cream",
-        "ESP Espresso roast", "BEB blonde espresso", "CBR cold brew", "Blue roll", "Melon perls",
-        "Dried strawberry", "Dried dragon fruit", "Dried lime", "Vegan cream base", "Mocha powder",
-        "Caramel drizzle", "Cookie and cream", "Cold foam powder", "Frappuchino roast", "Matcha powder",
-        "Frozen Mango Powder", "T cold cup", "G cold cup", "V cold cup", "T hot cup", "G hot cup",
-        "V hot cup", "T/G/V hot lid", "Delivery hot lid", "T dome lid", "G dome lid", "G cold flat lid",
-        "T cold flat lid", "Straw", "G Paper sleeve", "Small shopper bag", "Large shopper bag",
-        "English breakfast tea", "Cup stickers", "Butter"
-    ];
-
-    const updates = {};
-    initialItems.forEach(itemName => {
-        // Use Firebase push() to generate a unique key if you need stable IDs for items
-        // For static list, you could also use a slugified name as key, but push() is safer.
-        const itemId = itemsRef.push().key; // Generate a unique ID for each item
-        updates[itemId] = { name: itemName };
-    });
-
-    itemsRef.update(updates)
-        .then(() => console.log("Initial items populated successfully!"))
-        .catch(error => console.error("Error populating initial items:", error));
+    // Store a function that can detach this listener
+    detachCurrentRestockListener = () => currentRestockRef.off('value', listenerFunction);
 }
 
-// UNCOMMENT THE LINE BELOW AND REFRESH YOUR PAGE ONCE TO POPULATE INITIAL ITEMS
-// After populating, it's generally good practice to comment it back out.
-// populateInitialItems();
-
-// === 5. Real-time Listeners Management ===
-
-// This function attaches the main listener for the current restock data.
-function attachCurrentRestockLiveListener() {
-    // If a listener is already attached, remove it first to avoid duplicates
-    if (currentRestockLiveListener) {
-        currentRestockRef.off('value', currentRestockLiveListener);
-    }
-
-    currentRestockLiveListener = currentRestockRef.on('value', (snapshot) => {
-        currentActiveRestockData = snapshot.val();
-        renderCurrentRestock(currentActiveRestockData); // Pass the live data to the renderer
-        setupActionButtonListener(); // Ensure the action button reflects the live state
-    });
-}
-
-// This function detaches the main listener. Used when viewing history.
+/**
+ * Detaches the live listener for the current restock.
+ */
 function detachCurrentRestockLiveListener() {
-    if (currentRestockLiveListener) {
-        currentRestockRef.off('value', currentRestockLiveListener);
-        currentRestockLiveListener = null;
+    if (detachCurrentRestockListener) {
+        detachCurrentRestockListener();
+        detachCurrentRestockListener = null; // Clear the reference
+        console.log("Live current restock listener detached.");
     }
 }
 
-// Listen for changes to the master 'items' list (always active)
-itemsRef.on('value', (snapshot) => {
-    allAvailableItems = snapshot.val() || {};
-    console.log("Master items list updated:", allAvailableItems);
-});
-
-// Listen for changes to 'restockHistory' (always active)
-restockHistoryRef.on('value', (snapshot) => {
-    const historyData = snapshot.val() || {};
-    renderHistorySidebar(historyData);
-});
-
-// === 6. UI Rendering Functions ===
-
-// Now `renderCurrentRestock` can receive the data directly, either live or a mock
+/**
+ * Renders the UI based on the current restock data.
+ * @param {object|null} dataToRender - The current restock data or null if no active restock.
+ */
 function renderCurrentRestock(dataToRender = null) {
-    // Always hide messages initially. Their visibility will be set based on data.
     noRestockMessage.classList.add('d-none');
     noItemsMessage.classList.add('d-none');
 
-    // If dataToRender is null (no active restock)
     if (dataToRender === null) {
         if (justFinishedRestock) {
-            justFinishedRestock = false; // Reset the flag immediately
-            restockItemsList.innerHTML = ''; // Clear existing content for the new display
-            displayLatestHistory(); // Call function to fetch and display the latest history
-            setupActionButtonListener(); // Ensure action button is correct for the history view
-            return; // Exit this function call, as displayLatestHistory will handle rendering
+            justFinishedRestock = false;
+            restockItemsList.innerHTML = ''; // Clear existing content
+            displayLatestHistory(); // Try to display the newly finished history
+            setupGlobalEventListeners(); // Re-evaluate action button state
+            return;
         }
 
-        // If we are currently displaying history (either initial load or static from sidebar),
-        // we DO NOT clear the list or show "no restock" message.
+        // If we are currently displaying history, DO NOT clear or show "no restock"
         if (currentViewMode === 'historical_initial' || currentViewMode === 'historical_static') {
-            // Only ensure general UI elements are correct for a non-active restock
             restockFooter.classList.add('d-none');
-            // The currentRestockHeader and restockItemsList content are handled by the history display functions.
-            // The action button will be set by setupActionButtonListener or viewHistoricalRestock itself.
-            return; // IMPORTANT: EXIT here. Do not overwrite the history display.
+            return;
         }
 
-        // Otherwise (we are not in history view, and there's no current restock)
-        // This is the "no restock at all" state.
-        restockItemsList.innerHTML = ''; // Clear any previous current restock items
-        noRestockMessage.classList.remove('d-none'); // Show the "no restock" message
-        currentRestockHeader.textContent = ''; // Clear header as there's no restock info
-        restockFooter.classList.add('d-none'); // Hide footer
-        currentViewMode = 'no_restock'; // Set mode
-        // setupActionButtonListener will be called globally after this function, so it will be '+'
-    } else { // dataToRender is NOT null (there's an active restock)
-        restockItemsList.innerHTML = ''; // Always clear for a fresh render of active restock
-        restockFooter.classList.remove('d-none'); // Show footer
+        // Default: No active restock AND not in history view
+        restockItemsList.innerHTML = '';
+        noRestockMessage.classList.remove('d-none');
+        currentRestockHeader.textContent = '';
+        restockFooter.classList.add('d-none');
+        currentViewMode = 'no_restock';
+    } else { // There's an active restock
+        restockItemsList.innerHTML = '';
+        restockFooter.classList.remove('d-none');
 
         const restockItems = dataToRender.items || {};
         const itemIds = Object.keys(restockItems);
 
         if (itemIds.length === 0) {
-            noItemsMessage.classList.remove('d-none'); // Show "no items" specific message
+            noItemsMessage.classList.remove('d-none');
             currentRestockHeader.textContent = `Current Restock: No items yet!`;
         } else {
-            noItemsMessage.classList.add('d-none'); // Hide the no items message if items exist
-            // Restore default text for noItemsMessage just in case it was customized by a historical render
-            document.getElementById('noItemsMessage').innerHTML = 'No items in this restock. Press "Items" to add some!';
+            noItemsMessage.classList.add('d-none');
+            document.getElementById('noItemsMessage').innerHTML = 'No items in this restock. Press "Items" to add some!'; // Reset default message
 
             currentRestockHeader.textContent = `Current Restock: ${dataToRender.dateFormatted} ${dataToRender.timeFormatted}`;
 
@@ -256,537 +235,75 @@ function renderCurrentRestock(dataToRender = null) {
                 listItem.appendChild(leftContent);
                 const rightContent = document.createElement('div');
                 rightContent.innerHTML = `
-                    <span class="badge bg-secondary rounded-pill me-3">${item.amount}</span>
+                    <input type="text" class="form-control w-25 text-end item-amount-input"
+                           value="${item.amount > 0 ? String(item.amount) : ''}"
+                           inputmode="numeric" pattern="[0-9]*" min="0" data-item-id="${itemId}">
                     <button class="btn btn-sm btn-outline-danger delete-item-btn" data-item-id="${itemId}">
                         <i class="bi bi-trash"></i>
                     </button>
                 `;
                 listItem.appendChild(rightContent);
+
+                // Attach event listeners for current restock items
                 listItem.querySelector(`#${checkboxId}`).addEventListener('change', (e) => {
                     toggleItemChecked(itemId, e.target.checked);
                 });
                 listItem.querySelector('.delete-item-btn').addEventListener('click', () => {
                     deleteItemFromCurrentRestock(itemId);
                 });
+                listItem.querySelector('.item-amount-input').addEventListener('change', (e) => {
+                    updateItemAmountInCurrentRestock(itemId, parseInt(e.target.value, 10));
+                });
+
                 restockItemsList.appendChild(listItem);
             });
         }
-        currentViewMode = 'current_live_restock'; // Set mode
+        currentViewMode = 'current_live_restock';
     }
-    setupActionButtonListener(); // Always update action button after any render to reflect current state
+    setupGlobalEventListeners(); // Update button states after render
 }
 
-
-function renderHistorySidebar(historyData) {
-    historyList.innerHTML = '';
-    const sortedDates = Object.keys(historyData).sort((a, b) => new Date(b) - new Date(a)); // Newest dates first
-
-    if (sortedDates.length === 0) {
-        noHistoryMessage.classList.remove('d-none');
-        return;
-    }
-    noHistoryMessage.classList.add('d-none');
-
-    sortedDates.forEach(date => {
-        const dayHeader = document.createElement('h6');
-        dayHeader.classList.add('history-day-header');
-        // Format date from YYYY-MM-DD to DD/MM/YYYY
-        const [year, month, day] = date.split('-');
-        dayHeader.textContent = `${day}/${month}/${year}`;
-        historyList.appendChild(dayHeader);
-
-        const restocksForDate = historyData[date];
-        // --- THIS IS THE CRITICAL CHANGE ---
-        // We name the Firebase-generated key 'firebaseKey' to avoid conflict with 'id' property inside restock data
-        const sortedRestocks = Object.keys(restocksForDate).map(firebaseGeneratedKey => {
-            const restockData = restocksForDate[firebaseGeneratedKey];
-            return {
-                firebaseKey: firebaseGeneratedKey, // This holds the actual Firebase key
-                ...restockData                     // Spread the rest of the restock's data (including its own 'id' property)
-            };
-        }).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)); // Newest restocks first for the day
-        // --- END CRITICAL CHANGE ---
-
-        sortedRestocks.forEach(restock => {
-            const restockEntry = document.createElement('div');
-            restockEntry.classList.add('history-restock-entry', 'border', 'mb-2');
-            // Use the actual Firebase database key for the data attribute
-            restockEntry.setAttribute('data-restock-id', restock.firebaseKey); // Use the new 'firebaseKey'
-            restockEntry.setAttribute('data-restock-date', date);
-
-            const displayDate = new Date(restock.timestamp).toLocaleDateString('en-GB', {
-                day: '2-digit', month: 'short', year: 'numeric'
+/**
+ * Displays the most recent historical restock.
+ */
+function displayLatestHistory() {
+    restockHistoryRef.once('value', (historySnap) => {
+        let allHistoricalRestocks = [];
+        if (historySnap.exists()) {
+            historySnap.forEach((dateSnap) => {
+                dateSnap.forEach((restockSnap) => {
+                    allHistoricalRestocks.push(restockSnap.val());
+                });
             });
-            const displayTime = new Date(restock.timestamp).toLocaleTimeString('en-GB', {
-                hour: '2-digit', minute: '2-digit', hour12: false
-            });
-
-            restockEntry.innerHTML = `
-                <div><strong>Restock ${displayDate} ${displayTime}</strong></div>
-                <small class="text-muted">${Object.keys(restock.items || {}).length} items</small>
-            `;
-            // Pass the correct firebaseKey to the viewHistoricalRestock function
-            restockEntry.addEventListener('click', () => viewHistoricalRestock(date, restock.firebaseKey)); // Use the new 'firebaseKey'
-            historyList.appendChild(restockEntry);
-        });
-    });
-}
-
-//function renderItemsModal() { console.log('Modal render skipped'); }
-
-function renderItemsModal() {
-    allItemsList.innerHTML = ''; // Clear previous items
-
-    newItemNameInput.value = '';
-    newItemCodeNameInput.value = '';
-    newItemAmountInput.value = '';
-
-    const currentRestockItemsMap = (currentActiveRestockData && currentActiveRestockData.items) ? currentActiveRestockData.items : {};
-
-    const fragment = document.createDocumentFragment();
-
-    Object.keys(allAvailableItems).forEach(itemId => {
-        const item = allAvailableItems[itemId];
-        const listItem = document.createElement('li');
-        listItem.classList.add('list-group-item', 'd-flex', 'justify-content-between', 'align-items-center', 'item-row');
-        listItem.setAttribute('data-item-id', itemId);
-
-        const currentAmount = currentRestockItemsMap[itemId] ? currentRestockItemsMap[itemId].amount : 0;
-        if (currentAmount > 0) {
-            listItem.classList.add('selected');
         }
 
-        const span = document.createElement('span');
-        span.textContent = item.name;
-
-        const input = document.createElement('input');
-        input.type = 'text';
-        input.className = 'form-control w-25 text-end item-amount-input';
-        input.value = currentAmount > 0 ? String(currentAmount) : '';
-        input.setAttribute('inputmode', 'numeric');
-        input.setAttribute('pattern', '[0-9]*');
-        input.min = '0';
-
-        // --- ADD THESE LINES ---
-        input.id = `item-amount-${itemId}`; // Unique ID for each input
-        input.name = `item_amount_${itemId}`; // Unique name (good for backend processing if ever submitted)
-        // If you were to add a label for accessibility:
-        // const label = document.createElement('label');
-        // label.setAttribute('for', input.id);
-        // label.textContent = item.name; // Label's text content
-        // listItem.appendChild(label); // Prepend label
-        // --- END ADDED LINES ---
-
-        listItem.appendChild(span);
-        listItem.appendChild(input);
-
-        fragment.appendChild(listItem);
-    });
-
-    allItemsList.appendChild(fragment);
-}
-
-
-// And similar change for the 'Add New Item' input in the modal footer:
-// Ensure its type is also 'text' with inputmode/pattern attributes in your HTML:
-// <input type="text" class="form-control" placeholder="0" id="newItemAmountInput" inputmode="numeric" pattern="[0-9]*" min="0">
-
-
-function viewHistoricalRestock(date, restockId) {
-    historyOffcanvas.hide();
-
-    detachCurrentRestockLiveListener();
-
-    restockHistoryRef.child(date).child(restockId).once('value', (snapshot) => {
-        const historicalRestock = snapshot.val();
-        if (historicalRestock) {
-            restockItemsList.innerHTML = ''; // Clear for this specific history view
-            noRestockMessage.classList.add('d-none');
-            noItemsMessage.classList.add('d-none');
-            restockFooter.classList.add('d-none');
-
-            // Change action button to "Back to Current"
-            actionButton.classList.replace('btn-danger', 'btn-success');
-            actionButton.innerHTML = '<i class="bi bi-arrow-return-left"></i>';
-            actionButton.onclick = () => {
-                attachCurrentRestockLiveListener(); // Re-attach the live listener
-                // The live listener will then fire, update the global currentActiveRestockData,
-                // and call renderCurrentRestock, which will then correctly set the mode based on actual data.
-                // currentViewMode will be set by renderCurrentRestock then.
-            };
-
-            currentRestockHeader.textContent = `History: ${historicalRestock.dateFormatted} ${historicalRestock.timeFormatted}`;
-
-            const items = historicalRestock.items || {};
-            if (Object.keys(items).length === 0) {
-                noItemsMessage.classList.remove('d-none');
-                noItemsMessage.textContent = 'No items recorded for this historical restock.';
-            } else {
-                 noItemsMessage.classList.add('d-none');
-                 document.getElementById('noItemsMessage').innerHTML = 'No items in this restock. Press "Items" to add some!';
-            }
-
-            Object.keys(items).forEach(itemId => {
-                const item = items[itemId];
-                const listItem = document.createElement('div');
-                listItem.classList.add('list-group-item', 'd-flex', 'justify-content-between', 'align-items-center');
-                if (item.checked) {
-                    listItem.classList.add('item-list-item-checked');
-                }
-                listItem.innerHTML = `
-                    <div class="form-check form-check-inline me-3">
-                        <input class="form-check-input" type="checkbox" disabled ${item.checked ? 'checked' : ''}>
-                        <label class="form-check-label">${item.name}</label>
-                    </div>
-                    <span><span class="badge bg-secondary rounded-pill">${item.amount}</span></span>
-                `;
-                restockItemsList.appendChild(listItem);
-            });
-            currentViewMode = 'historical_static'; // Set mode for active history viewing
+        if (allHistoricalRestocks.length > 0) {
+            allHistoricalRestocks.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+            const mostRecentHistory = allHistoricalRestocks[0];
+            currentActiveRestockData = null; // Ensure no active restock state
+            displayHistoricalOnInitialLoad(mostRecentHistory); // This will set currentViewMode to 'historical_initial'
         } else {
-            console.warn("Historical restock not found:", date, restockId);
-            alert("Could not load historical restock details.");
-            attachCurrentRestockLiveListener(); // Ensure we return to a sane state
+            currentActiveRestockData = null;
+            renderCurrentRestock(null); // Display "no restock in progress" message
         }
-    }).catch(error => {
-        console.error("Firebase error fetching historical restock:", error);
-        alert("Error loading historical restock. See console for details.");
-        attachCurrentRestockLiveListener(); // Ensure we return to a sane state
-    });
-}
-
-
-
-// === 7. Action Functions ===
-
-function startNewRestock() {
-    console.log("DEBUG: startNewRestock function called."); // <--- ADD THIS LINE
-    const now = new Date();
-    // Use a Firebase push ID for the main restock key to ensure uniqueness even if multiple are started very close together
-    const restockPushKey = currentRestockRef.push().key;
-
-    const newRestockData = {
-        id: restockPushKey, // Use this for internal tracking if needed
-        timestamp: now.toISOString(),
-        dateFormatted: now.toLocaleDateString('en-GB'),
-        timeFormatted: now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }),
-        status: 'active',
-        items: {} // Empty items initially
-    };
-
-    // Use .set() on the currentRestockRef to overwrite any existing current restock
-    currentRestockRef.set(newRestockData)
-        .then(() => console.log("New restock started!"))
-        .catch(error => console.error("Error starting new restock:", error));
-}
-
-
-function resetCurrentRestock() {
-    if (confirm("Are you sure you want to reset the current restock? All unsaved changes will be lost.")) {
-        currentRestockRef.remove()
-            .then(() => console.log("Current restock reset!"))
-            .catch(error => console.error("Error resetting restock:", error));
-    }
-}
-
-function addItemsToCurrentRestock() {
-    const selectedItems = {};
-    const itemRows = allItemsList.querySelectorAll('.item-row');
-
-    itemRows.forEach(row => {
-        const itemId = row.getAttribute('data-item-id');
-        const amountInput = row.querySelector('.item-amount-input');
-        const amount = parseInt(amountInput.value, 10);
-
-        if (amount > 0) {
-            const itemName = allAvailableItems[itemId] ? allAvailableItems[itemId].name : 'Unknown Item';
-            // Check if item already exists in current restock to preserve 'checked' status
-            const existingItem = currentActiveRestockData && currentActiveRestockData.items && currentActiveRestockData.items[itemId];
-            selectedItems[itemId] = {
-                name: itemName,
-                amount: amount,
-                checked: existingItem ? existingItem.checked : false // Preserve or default to false
-            };
-        }
-    });
-
-    if (Object.keys(selectedItems).length > 0) {
-        currentRestockRef.child('items').update(selectedItems)
-            .then(() => {
-                console.log("Items added/updated in current restock.");
-                if (document.activeElement) document.activeElement.blur(); // Remove focus from the button
-                itemsModal.hide();
-            })
-            .catch(error => console.error("Error adding items to restock:", error));
-    } else {
-        alert("Please enter an amount greater than 0 for at least one item.");
-    }
-}
-
-function addNewItemAndOptionalToRestock() {
-    const itemName = newItemNameInput.value.trim();
-    const itemCodeName = newItemCodeNameInput.value.trim();
-    const itemAmount = parseInt(newItemAmountInput.value, 10);
-
-    if (!itemName) {
-        alert("Please enter a name for the new item.");
-        return;
-    }
-
-    const newItemData = { name: itemName };
-    if (itemCodeName) {
-        newItemData.codeName = itemCodeName;
-    }
-
-    // Add to master items list first
-    const newMasterItemId = itemsRef.push().key; // Use push() for unique key
-    itemsRef.child(newMasterItemId).set(newItemData)
-        .then(() => {
-            console.log("New item added to master list.");
-
-            // If amount is provided, add to current restock too
-            if (itemAmount > 0) {
-                const restockItemData = {
-                    name: itemName,
-                    amount: itemAmount,
-                    checked: false // New items default to unchecked
-                };
-                currentRestockRef.child('items').child(newMasterItemId).set(restockItemData)
-                    .then(() => {
-                        console.log("New item also added to current restock.");
-                        if (document.activeElement) document.activeElement.blur(); // Remove focus from the button
-                        itemsModal.hide();
-                    })
-                    .catch(error => console.error("Error adding new item to current restock:", error));
-            } else {
-                if (document.activeElement) document.activeElement.blur(); // Remove focus from the button
-                itemsModal.hide(); // Just close if only adding to master list
-            }
-        })
-        .catch(error => console.error("Error adding new item to master list:", error));
-}
-
-
-function toggleItemChecked(itemId, isChecked) {
-    currentRestockRef.child(`items/${itemId}/checked`).set(isChecked)
-        .then(() => console.log(`Item ${itemId} checked status updated to ${isChecked}`))
-        .catch(error => console.error("Error updating item checked status:", error));
-}
-
-function deleteItemFromCurrentRestock(itemId) {
-    if (confirm("Are you sure you want to remove this item from the current restock?")) {
-        currentRestockRef.child(`items/${itemId}`).remove()
-            .then(() => console.log(`Item ${itemId} removed from current restock.`))
-            .catch(error => console.error("Error removing item:", error));
-    }
-}
-
-/*function finishCurrentRestock() {
-    if (!currentActiveRestockData || Object.keys(currentActiveRestockData.items || {}).length === 0) {
-        alert("Cannot finish restock: No items in the current restock.");
-        return;
-    }
-
-    if (confirm("Are you sure you want to finish and save this restock to history?")) {
-        const finishedRestock = { ...currentActiveRestockData };
-        finishedRestock.status = 'finished'; // Mark as finished
-
-        // Format date for history key: YYYY-MM-DD
-        const dateKey = new Date(finishedRestock.timestamp).toLocaleDateString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit' }).split('/').reverse().join('-');
-
-        // Use push() to create a unique key under the date for the historical entry
-        restockHistoryRef.child(dateKey).push(finishedRestock)
-            .then(() => {
-                console.log("Restock saved to history.");
-                // Remove from currentRestock
-                return currentRestockRef.remove();
-            })
-            .then(() => {
-                console.log("Current restock cleared.");
-                alert("Restock finished and saved to history!");
-            })
-            .catch(error => console.error("Error finishing restock:", error));
-    }
-}*/
-
-function finishCurrentRestock() {
-    if (!currentActiveRestockData || Object.keys(currentActiveRestockData.items || {}).length === 0) {
-        alert("Cannot finish restock: No items in the current restock.");
-        return;
-    }
-
-    if (confirm("Are you sure you want to finish and save this restock to history?")) {
-        const finishedRestock = { ...currentActiveRestockData };
-        finishedRestock.status = 'finished'; // Mark as finished
-
-        // Format date for history key: YYYY-MM-DD
-        const dateObject = new Date(finishedRestock.timestamp);
-        const dateKey = dateObject.toLocaleDateString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit' }).split('/').reverse().join('-');
-
-        // --- ADD THESE NEW CONSOLE LOGS ---
-        console.log("Attempting to finish restock:");
-        console.log("  Date object from timestamp:", dateObject);
-        console.log("  Calculated dateKey for history:", dateKey);
-        console.log("  Data being saved to history:", finishedRestock);
-        // --- END NEW CONSOLE LOGS ---
-
-        // Use push() to create a unique key under the date for the historical entry
-        restockHistoryRef.child(dateKey).push(finishedRestock)
-            .then((newHistoryRef) => { // <--- Capture the reference to the newly pushed data
-                // --- ADD THESE NEW CONSOLE LOGS ---
-                console.log("Restock successfully pushed to history!");
-                console.log("  Generated Key for this history entry:", newHistoryRef.key); // This is the ID we need to match
-                console.log("  Full path in DB:", newHistoryRef.toString()); // This gives the full URL path
-                // --- END NEW CONSOLE LOGS ---
-
-                console.log("Restock saved to history.");
-                // Remove from currentRestock
-                justFinishedRestock = true;
-                return currentRestockRef.remove();
-            })
-            .then(() => {
-                console.log("Current restock cleared.");
-                alert("Restock finished and saved to history!");
-            })
-            .catch(error => console.error("Error finishing restock:", error));
-    }
-}
-
-
-function shareCurrentRestock() {
-    if (!currentActiveRestockData || Object.keys(currentActiveRestockData.items || {}).length === 0) {
-        alert("No items in the current restock to share!");
-        return;
-    }
-
-    // Get the current URL of your app
-    const appUrl = window.location.href;
-
-    let shareMessage = `Hey! Check out the current stock restock here: ${appUrl}\n\n`;
-    shareMessage += `Restock started: ${currentActiveRestockData.dateFormatted} ${currentActiveRestockData.timeFormatted}\n\nItems:\n`;
-
-    const items = currentActiveRestockData.items || {};
-    Object.keys(items).forEach(itemId => {
-        const item = items[itemId];
-        shareMessage += `- ${item.name}: ${item.amount} (Status: ${item.checked ? 'Available' : 'Needed'})\n`;
-    });
-
-    const whatsappUrl = `whatsapp://send?text=${encodeURIComponent(shareMessage)}`;
-
-    // Attempt to open WhatsApp
-    window.open(whatsappUrl, '_blank'); // _blank allows it to open in a new tab/window if on desktop
-}
-
-// === 8. Event Listeners ===
-
-// Centralized action button listener setup
-function setupActionButtonListener() {
-    // --- IMPORTANT: Always remove both potential listeners first for a clean state ---
-    actionButton.removeEventListener('click', handleStartNewRestock);
-    actionButton.removeEventListener('click', handleResetCurrentRestock);
-
-    if (currentActiveRestockData) {
-        // If there's an active restock, the button becomes "Reset"
-        actionButton.addEventListener('click', handleResetCurrentRestock); // Attach reset listener
-        actionButton.classList.replace('btn-success', 'btn-danger'); // Change color to red
-        actionButton.innerHTML = '<i class="bi bi-x-circle"></i>'; // Set icon to 'X' (reset)
-    } else {
-        // If no active restock, the button is "New Restock"
-        actionButton.addEventListener('click', handleStartNewRestock); // Attach start new restock listener
-        actionButton.classList.replace('btn-danger', 'btn-success'); // Change color to green
-        actionButton.innerHTML = '<i class="bi bi-plus-lg"></i>'; // Set icon to '+'
-    }
-}
-
-
-
-// Other button listeners
-itemsButton.addEventListener('click', () => {
-    renderItemsModal();
-    itemsModal.show();
-});
-addSelectedItemsBtn.addEventListener('click', addItemsToCurrentRestock);
-addNewItemAndOptionalSelect.addEventListener('click', addNewItemAndOptionalToRestock);
-finishButton.addEventListener('click', finishCurrentRestock);
-shareButton.addEventListener('click', shareCurrentRestock);
-
-
-
-// === 9. Initial Setup ===
-
-function initializeApp() {
-    currentRestockRef.once('value', (currentSnap) => {
-        if (currentSnap.exists() && currentSnap.val() !== null) {
-            currentActiveRestockData = currentSnap.val();
-            renderCurrentRestock(currentActiveRestockData);
-        } else {
-            // Case 2: No active 'currentRestock'. Now, check for the most recent historical restock.
-            restockHistoryRef.once('value', (historySnap) => {
-                console.log("DEBUG: InitialApp - Checking history.");
-                console.log("DEBUG: historySnap exists:", historySnap.exists());
-                console.log("DEBUG: Raw historySnap value:", historySnap.val()); // This will show the full object Firebase returns
-
-                let allHistoricalRestocks = [];
-                if (historySnap.exists()) {
-                    // Iterate through each date node (e.g., "2025-08-09")
-                    historySnap.forEach((dateSnap) => {
-                        console.log("DEBUG: Found date node:", dateSnap.key);
-                        // Iterate through each individual restock under that date
-                        dateSnap.forEach((restockSnap) => {
-                            console.log("DEBUG: Found restock ID:", restockSnap.key);
-                            console.log("DEBUG: Restock data value:", restockSnap.val());
-                            allHistoricalRestocks.push(restockSnap.val());
-                        });
-                    });
-                }
-
-                console.log("DEBUG: Total historical restocks collected:", allHistoricalRestocks.length);
-
-                if (allHistoricalRestocks.length > 0) {
-                    allHistoricalRestocks.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-                    const mostRecentHistory = allHistoricalRestocks[0];
-                    currentActiveRestockData = null;
-                    displayHistoricalOnInitialLoad(mostRecentHistory);
-                } else {
-                    currentActiveRestockData = null;
-                    renderCurrentRestock(null); // Display "no restock in progress" message
-                }
-            }, (error) => {
-                console.error("Error fetching most recent history on initial load:", error);
-                currentActiveRestockData = null;
-                renderCurrentRestock(null);
-            });
-        }
-
-        attachCurrentRestockLiveListener();
-        setupActionButtonListener();
-
+        setupGlobalEventListeners(); // Ensure action button is updated after rendering history
     }, (error) => {
-        console.error("Error fetching current restock on initial load:", error);
+        console.error("Error displaying latest history:", error);
         currentActiveRestockData = null;
         renderCurrentRestock(null);
-        attachCurrentRestockLiveListener();
-        setupActionButtonListener();
+        setupGlobalEventListeners();
     });
 }
 
-initializeApp(); // Call the initialization function when the script loads
-
-
-
-
-// The `currentRestockRef.on('value')` listener (via `attachCurrentRestockLiveListener`)
-// will now trigger `renderCurrentRestock` and `setupActionButtonListener` on initial data load,
-// ensuring the UI is correctly initialized.
-
-// This function will display a historical restock on initial page load
-// It is specifically designed NOT to change the 'actionButton' in the header,
-// as there is no 'current' restock to go 'back to'.
+/**
+ * Renders a static historical restock view.
+ * @param {object} historicalRestock - The historical restock data.
+ */
 function displayHistoricalOnInitialLoad(historicalRestock) {
-    restockItemsList.innerHTML = ''; // Clear existing content for the new display
+    restockItemsList.innerHTML = '';
     noRestockMessage.classList.add('d-none');
     noItemsMessage.classList.add('d-none');
-    restockFooter.classList.add('d-none');
+    restockFooter.classList.add('d-none'); // Hide footer for historical view
 
     currentRestockHeader.textContent = `History: ${historicalRestock.dateFormatted} ${historicalRestock.timeFormatted}`;
 
@@ -796,7 +313,6 @@ function displayHistoricalOnInitialLoad(historicalRestock) {
         noItemsMessage.textContent = 'No items recorded for this historical restock.';
     } else {
         noItemsMessage.classList.add('d-none');
-        document.getElementById('noItemsMessage').innerHTML = 'No items in this restock. Press "Items" to add some!';
     }
 
     Object.keys(items).forEach(itemId => {
@@ -815,39 +331,561 @@ function displayHistoricalOnInitialLoad(historicalRestock) {
         `;
         restockItemsList.appendChild(listItem);
     });
-    currentViewMode = 'historical_initial'; // Set mode here
-    // setupActionButtonListener will be called by initializeApp after this.
+    currentViewMode = 'historical_initial';
 }
 
-// New function to display the latest historical restock
-function displayLatestHistory() {
-    restockHistoryRef.once('value', (historySnap) => {
-        let allHistoricalRestocks = [];
-        if (historySnap.exists()) {
-            historySnap.forEach((dateSnap) => {
-                dateSnap.forEach((restockSnap) => {
-                    allHistoricalRestocks.push(restockSnap.val());
-                });
-            });
-        }
+/**
+ * Toggles the checked status of an item in the current restock.
+ * @param {string} itemId - The ID of the item.
+ * @param {boolean} checked - The new checked status.
+ */
+function toggleItemChecked(itemId, checked) {
+    currentRestockRef.child('items').child(itemId).update({ checked: checked })
+        .then(() => {
+            console.log(`Item ${itemId} checked status updated to ${checked}`);
+        })
+        .catch(error => console.error("Error updating item checked status:", error));
+}
 
-        if (allHistoricalRestocks.length > 0) {
-            allHistoricalRestocks.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
-            const mostRecentHistory = allHistoricalRestocks[0];
-            currentActiveRestockData = null; // Ensure no active restock state
-            displayHistoricalOnInitialLoad(mostRecentHistory); // This will set currentViewMode to 'historical_initial'
-        } else {
-            // This case should ideally not be reached if finishCurrentRestock just saved something,
-            // but it's a good fallback for robustness (e.g., if history was manually deleted).
-            currentActiveRestockData = null;
-            renderCurrentRestock(null); // Display "no restock in progress" message
+/**
+ * Deletes an item from the current restock.
+ * @param {string} itemId - The ID of the item to delete.
+ */
+function deleteItemFromCurrentRestock(itemId) {
+    if (confirm("Are you sure you want to delete this item from the current restock?")) {
+        currentRestockRef.child('items').child(itemId).remove()
+            .then(() => {
+                console.log(`Item ${itemId} deleted from current restock.`);
+                displayToast("Item removed from restock.", 'success');
+            })
+            .catch(error => console.error("Error deleting item from restock:", error));
+    }
+}
+
+/**
+ * Updates the amount of an item in the current restock.
+ * @param {string} itemId - The ID of the item.
+ * @param {number} newAmount - The new amount.
+ */
+function updateItemAmountInCurrentRestock(itemId, newAmount) {
+    if (newAmount < 0 || isNaN(newAmount)) {
+        displayToast("Amount must be a non-negative number.", 'danger');
+        return;
+    }
+    currentRestockRef.child('items').child(itemId).update({ amount: newAmount })
+        .then(() => {
+            console.log(`Item ${itemId} amount updated to ${newAmount}`);
+            displayToast("Item amount updated.", 'success');
+        })
+        .catch(error => console.error("Error updating item amount:", error));
+}
+
+
+/**
+ * Finishes the current restock and moves it to history.
+ */
+function finishCurrentRestock() {
+    if (!currentActiveRestockData || Object.keys(currentActiveRestockData.items || {}).length === 0) {
+        displayToast("Cannot finish restock: No items in the current restock.", 'warning');
+        return;
+    }
+
+    if (confirm("Are you sure you want to finish and save this restock to history?")) {
+        const finishedRestock = { ...currentActiveRestockData };
+        finishedRestock.status = 'finished';
+
+        // Get actual timestamp for consistent sorting in history
+        finishedRestock.timestamp = firebase.database.ServerValue.TIMESTAMP;
+
+        // Create date key (e.g., "2025-08-09") for Firebase structure
+        const date = new Date();
+        const dateKey = `${date.getFullYear()}-${(date.getMonth() + 1).toString().padStart(2, '0')}-${date.getDate().toString().padStart(2, '0')}`;
+
+        restockHistoryRef.child(dateKey).push(finishedRestock)
+            .then(() => {
+                console.log("Restock saved to history.");
+                justFinishedRestock = true; // Set flag BEFORE removing current restock
+                return currentRestockRef.remove(); // This triggers the listener
+            })
+            .then(() => {
+                displayToast("Restock finished and saved to history!", 'success');
+            })
+            .catch(error => console.error("Error finishing restock:", error));
+    }
+}
+
+/**
+ * Handles sharing the current restock data.
+ */
+function shareCurrentRestock() {
+    if (!currentActiveRestockData || Object.keys(currentActiveRestockData.items || {}).length === 0) {
+        displayToast("No items in the current restock to share.", 'warning');
+        return;
+    }
+
+    let shareText = `Current StockFlow Restock (${currentActiveRestockData.dateFormatted} ${currentActiveRestockData.timeFormatted}):\n\n`;
+    Object.keys(currentActiveRestockData.items).forEach(itemId => {
+        const item = currentActiveRestockData.items[itemId];
+        shareText += `${item.name}: ${item.amount} ${item.checked ? '(Checked)' : ''}\n`;
+    });
+
+    if (navigator.share) {
+        navigator.share({
+            title: 'StockFlow Restock',
+            text: shareText
+        })
+        .then(() => console.log('Share successful'))
+        .catch((error) => console.error('Error sharing:', error));
+    } else {
+        // Fallback for browsers that do not support navigator.share
+        navigator.clipboard.writeText(shareText)
+            .then(() => displayToast("Restock details copied to clipboard!", 'info'))
+            .catch(err => console.error('Could not copy text: ', err));
+    }
+}
+
+// --- History Offcanvas Functions ---
+
+/**
+ * Renders the list of historical restocks in the offcanvas sidebar.
+ */
+function renderHistoricalRestocksSidebar() {
+    restockHistoryRef.once('value', (snapshot) => {
+        const historyData = snapshot.val();
+        historyList.innerHTML = ''; // Clear previous list
+
+        if (!historyData) {
+            noHistoryMessage.classList.remove('d-none');
+            return;
         }
-        setupActionButtonListener(); // Ensure action button is updated after rendering history
+        noHistoryMessage.classList.add('d-none');
+
+        let allEntries = [];
+        Object.keys(historyData).forEach(dateKey => {
+            Object.keys(historyData[dateKey]).forEach(restockId => {
+                const restock = historyData[dateKey][restockId];
+                allEntries.push({ ...restock, dateKey: dateKey, id: restockId });
+            });
+        });
+
+        allEntries.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)); // Sort by most recent
+
+        allEntries.forEach(entry => {
+            const listItem = document.createElement('a');
+            listItem.href = "#";
+            listItem.classList.add('list-group-item', 'list-group-item-action');
+            listItem.innerHTML = `
+                <div class="d-flex w-100 justify-content-between">
+                    <h6 class="mb-1">Restock on ${entry.dateFormatted}</h6>
+                    <small>${entry.timeFormatted}</small>
+                </div>
+                <small>Items: ${Object.keys(entry.items || {}).length}</small>
+            `;
+            listItem.addEventListener('click', (e) => {
+                e.preventDefault();
+                viewHistoricalRestock(entry.dateKey, entry.id);
+            });
+            historyList.appendChild(listItem);
+        });
     }, (error) => {
-        console.error("Error displaying latest history:", error);
-        currentActiveRestockData = null;
-        renderCurrentRestock(null);
-        setupActionButtonListener();
+        console.error("Error fetching restock history:", error);
+        noHistoryMessage.classList.remove('d-none');
     });
 }
+
+/**
+ * Displays a specific historical restock in the main view.
+ * @param {string} date - The date key of the historical restock.
+ * @param {string} restockId - The ID of the specific restock entry.
+ */
+function viewHistoricalRestock(date, restockId) {
+    historyOffcanvas.hide(); // Close history sidebar
+
+    detachCurrentRestockLiveListener(); // Stop live updates for current restock
+
+    restockHistoryRef.child(date).child(restockId).once('value', (snapshot) => {
+        const historicalRestock = snapshot.val();
+        if (historicalRestock) {
+            restockItemsList.innerHTML = '';
+            noRestockMessage.classList.add('d-none');
+            noItemsMessage.classList.add('d-none');
+            restockFooter.classList.add('d-none');
+
+            // Change plusButton to "Back to Current"
+            plusButton.classList.replace('btn-success', 'btn-secondary');
+            plusButton.innerHTML = '<i class="bi bi-arrow-return-left"></i> Back to Current';
+            plusButton.onclick = () => {
+                showScreen('current-restock-screen'); // Ensure we are on the main screen
+                attachCurrentRestockLiveListener(); // Re-attach live listener
+                plusButton.classList.replace('btn-secondary', 'btn-success'); // Restore original look
+                plusButton.innerHTML = '<i class="bi bi-plus-lg"></i>'; // Restore original icon
+                setupGlobalEventListeners(); // Re-assign its primary function
+            };
+
+            currentRestockHeader.textContent = `History: ${historicalRestock.dateFormatted} ${historicalRestock.timeFormatted}`;
+
+            const items = historicalRestock.items || {};
+            if (Object.keys(items).length === 0) {
+                noItemsMessage.classList.remove('d-none');
+                noItemsMessage.textContent = 'No items recorded for this historical restock.';
+            } else {
+                 noItemsMessage.classList.add('d-none');
+                 document.getElementById('noItemsMessage').innerHTML = 'No items in this restock. Press "Items" to add some!'; // Reset default message
+            }
+
+            Object.keys(items).forEach(itemId => {
+                const item = items[itemId];
+                const listItem = document.createElement('div');
+                listItem.classList.add('list-group-item', 'd-flex', 'justify-content-between', 'align-items-center');
+                if (item.checked) {
+                    listItem.classList.add('item-list-item-checked');
+                }
+                listItem.innerHTML = `
+                    <div class="form-check form-check-inline me-3">
+                        <input class="form-check-input" type="checkbox" disabled ${item.checked ? 'checked' : ''}>
+                        <label class="form-check-label">${item.name}</label>
+                    </div>
+                    <span><span class="badge bg-secondary rounded-pill">${item.amount}</span></span>
+                `;
+                restockItemsList.appendChild(listItem);
+            });
+            currentViewMode = 'historical_static';
+            showScreen('current-restock-screen'); // Display this on the main screen area
+        } else {
+            console.warn("Historical restock not found:", date, restockId);
+            displayToast("Could not load historical restock details.", 'danger');
+            attachCurrentRestockLiveListener(); // Ensure we return to a sane state
+            setupGlobalEventListeners(); // Re-configure button
+        }
+    }).catch(error => {
+        console.error("Firebase error fetching historical restock:", error);
+        displayToast("Error loading historical restock. See console for details.", 'danger');
+        attachCurrentRestockLiveListener(); // Ensure we return to a sane state
+        setupGlobalEventListeners(); // Re-configure button
+    });
+}
+
+
+// --- Utility Functions ---
+
+/**
+ * Displays a Bootstrap toast message.
+ * @param {string} message - The message to display.
+ * @param {'success'|'danger'|'info'|'warning'} type - The type of toast (sets background color).
+ */
+function displayToast(message, type = 'info') {
+    toastLiveExample.className = 'toast align-items-center border-0'; // Reset classes
+    toastLiveExample.classList.add(`text-bg-${type}`);
+    toastLiveExample.querySelector('.toast-body').textContent = message;
+    toastBootstrap.show();
+}
+
+/**
+ * Shows a specific screen by hiding others.
+ * @param {string} screenId - The ID of the screen div to show.
+ */
+function showScreen(screenId) {
+    currentRestockScreen.classList.add('d-none');
+    selectItemsScreen.classList.add('d-none');
+    // Add other screens here as they are created
+
+    document.getElementById(screenId).classList.remove('d-none');
+}
+
+
+// --- Event Listeners and Setup ---
+
+/**
+ * Sets up all global event listeners for buttons and input changes.
+ */
+function setupGlobalEventListeners() {
+    // Top-right "+" button (or "Back to Current" when viewing history)
+    // Its primary role is to go to the select items screen
+    if (plusButton.innerHTML.includes('Back to Current')) {
+        // If it's already "Back to Current", its onclick is set by viewHistoricalRestock.
+        // Don't override it here for current restock.
+    } else {
+        plusButton.onclick = () => {
+            // Clear temporary selection when starting a new selection process
+            temporarySelectedItems = {};
+            temporaryNewMasterItems = {};
+            currentViewMode = 'selecting_items'; // Set mode to reflect current screen
+            initializeSelectItemsScreen(); // Populate the selection list
+            showScreen('select-items-screen');
+        };
+    }
+
+
+    // History button
+    historyButton.onclick = () => {
+        renderHistoricalRestocksSidebar();
+        historyOffcanvas.show();
+    };
+
+    // "Move to History" button
+    moveToHistoryButton.onclick = () => {
+        finishCurrentRestock();
+    };
+
+    // Share button
+    shareButton.onclick = () => {
+        shareCurrentRestock();
+    };
+
+    // "New Item" button on the select-items-screen
+    addNewMasterItemButton.onclick = () => {
+        // Clear new item modal inputs
+        newMasterItemNameInput.value = '';
+        newMasterItemCodeNameInput.value = '';
+        newMasterItemCategorySelect.value = '';
+        newMasterItemAmountInput.value = '0'; // Default to 0
+        newMasterItemModal.show();
+    };
+
+    // "Save Item" button inside the new master item modal
+    saveNewMasterItemButton.onclick = () => {
+        addNewMasterItemToTemporarySelection();
+    };
+
+    // "Next" button on the select-items-screen
+    nextButton.onclick = () => {
+        navigateToChosenItemsScreen();
+    };
+}
+
+
+// --- New Flow Placeholder Functions ---
+
+/**
+ * Initializes and renders the "Select Items" screen.
+ * This function will populate unselectedItemsList with all available items
+ * and allow users to enter amounts.
+ */
+function initializeSelectItemsScreen() {
+    console.log("Initializing select items screen...");
+    unselectedItemsList.innerHTML = ''; // Clear previous content
+
+    const fragment = document.createDocumentFragment();
+
+    // Combine allAvailableItems and temporaryNewMasterItems for display
+    const allItemsToDisplay = { ...allAvailableItems };
+    Object.keys(temporaryNewMasterItems).forEach(tempId => {
+        allItemsToDisplay[tempId] = temporaryNewMasterItems[tempId];
+    });
+
+    Object.keys(allItemsToDisplay).forEach(itemId => {
+        const item = allItemsToDisplay[itemId];
+        const listItem = document.createElement('li');
+        listItem.classList.add('list-group-item', 'd-flex', 'justify-content-between', 'align-items-center', 'item-row');
+        // Use itemId as data-item-id to link back to the actual item or temporary ID
+        listItem.setAttribute('data-item-id', itemId);
+
+        // Check if this item is already in temporarySelectedItems
+        const currentAmount = temporarySelectedItems[itemId] ? temporarySelectedItems[itemId].amount : 0;
+        if (currentAmount > 0) {
+            listItem.classList.add('selected');
+        }
+
+        const span = document.createElement('span');
+        span.textContent = item.name;
+
+        const input = document.createElement('input');
+        input.type = 'text'; // Use text, with inputmode/pattern for numeric keyboard
+        input.className = 'form-control w-25 text-end item-amount-input';
+        input.value = currentAmount > 0 ? String(currentAmount) : ''; // Handle 0 amount
+        input.setAttribute('inputmode', 'numeric');
+        input.setAttribute('pattern', '[0-9]*');
+        input.min = '0'; // For validation
+
+        // Assign unique IDs and names for inputs (good practice for forms)
+        input.id = `select-item-amount-${itemId}`;
+        input.name = `select_item_amount_${itemId}`;
+
+        listItem.appendChild(span);
+        listItem.appendChild(input);
+
+        fragment.appendChild(listItem);
+    });
+
+    unselectedItemsList.appendChild(fragment);
+
+    // Attach event listener for the inputs on this screen via delegation
+    // This listener needs to update the temporarySelectedItems
+    // This part assumes a global listener for unselectedItemsList is already active or will be set up.
+    // Let's add a specific one for this screen to make it clear.
+    // It's crucial to attach this only ONCE when the app starts, or handle its detachment if
+    // initializeSelectItemsScreen is called multiple times without full page reload.
+    // For simplicity, let's assume this listener is attached once.
+}
+
+
+/**
+ * Handles adding a new master item and/or adding it to the temporary selection.
+ */
+function addNewMasterItemToTemporarySelection() {
+    const itemName = newMasterItemNameInput.value.trim();
+    const itemCodeName = newMasterItemCodeNameInput.value.trim();
+    const itemAmount = parseInt(newMasterItemAmountInput.value, 10);
+    const itemCategory = newMasterItemCategorySelect.value || null; // Ensure it's null if empty string
+
+    if (!itemName) {
+        displayToast("Please enter a name for the new item.", 'warning');
+        return;
+    }
+    if (isNaN(itemAmount) || itemAmount < 0) {
+        displayToast("Amount must be a non-negative number.", 'warning');
+        return;
+    }
+
+    // Check if item name already exists in existing master items or temporary new items
+    const nameExists = Object.values(allAvailableItems).some(item => item.name.toLowerCase() === itemName.toLowerCase()) ||
+                       Object.values(temporaryNewMasterItems).some(item => item.name.toLowerCase() === itemName.toLowerCase());
+    if (nameExists) {
+        displayToast(`An item with the name "${itemName}" already exists.`, 'warning');
+        return;
+    }
+
+    const newItemData = { name: itemName, codeName: itemCodeName, category: itemCategory };
+
+    // Generate a temporary ID for the new item. This ID will be replaced by Firebase's push() key later.
+    const tempItemId = `temp-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+    temporaryNewMasterItems[tempItemId] = newItemData; // Add to temporary new master items
+
+    // If an amount is provided, add it to temporarySelectedItems for the current restock selection
+    if (itemAmount > 0) {
+        temporarySelectedItems[tempItemId] = {
+            name: itemName,
+            amount: itemAmount,
+            checked: false // Default to unchecked for new additions
+        };
+    }
+
+    // Clear the form and close the modal
+    newMasterItemNameInput.value = '';
+    newMasterItemCodeNameInput.value = '';
+    newMasterItemCategorySelect.value = '';
+    newMasterItemAmountInput.value = '0';
+    newMasterItemModal.hide();
+
+    // Re-initialize the select items screen to immediately show the newly added master item
+    initializeSelectItemsScreen();
+    displayToast("New item added to selection list!", 'success');
+}
+
+
+/**
+ * Processes the selected items from the "Select Items" screen and applies them
+ * to the current restock. This involves updating Firebase.
+ */
+function navigateToChosenItemsScreen() {
+    console.log("Processing selected items and navigating to current restock screen...");
+
+    // First, save any *new* master items to Firebase 'items' node permanently
+    const saveNewMasterItemsPromises = Object.keys(temporaryNewMasterItems).map(tempId => {
+        const itemData = temporaryNewMasterItems[tempId];
+        // Use Firebase push() to get a real ID, then update temporarySelectedItems with real ID
+        const newItemRef = itemsRef.push(itemData);
+        const newRealItemId = newItemRef.key;
+
+        // If this new item was also selected for the current restock, update its ID in temporarySelectedItems
+        if (temporarySelectedItems[tempId]) {
+            temporarySelectedItems[newRealItemId] = temporarySelectedItems[tempId];
+            delete temporarySelectedItems[tempId]; // Remove the old temporary entry
+        }
+        return newItemRef.set(itemData); // Commit to Firebase
+    });
+
+    Promise.all(saveNewMasterItemsPromises)
+        .then(() => {
+            console.log("All new master items saved to Firebase.");
+            // Update allAvailableItems with newly added master items
+            fetchAllMasterItems(); // Re-fetch to ensure allAvailableItems is up-to-date
+
+            // Now, commit the final temporarySelectedItems to the current restock
+            let restockUpdate = {};
+            Object.keys(temporarySelectedItems).forEach(itemId => {
+                restockUpdate[itemId] = temporarySelectedItems[itemId];
+            });
+
+            // If no current restock exists, create a new one
+            if (!currentActiveRestockData) {
+                currentRestockRef.set({
+                    dateFormatted: new Date().toLocaleDateString('en-GB'),
+                    timeFormatted: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+                    timestamp: firebase.database.ServerValue.TIMESTAMP,
+                    items: restockUpdate // Initial items
+                })
+                .then(() => {
+                    displayToast("New restock started with selected items!", 'success');
+                    temporarySelectedItems = {}; // Clear temporary selection
+                    temporaryNewMasterItems = {}; // Clear temporary new items
+                    showScreen('current-restock-screen');
+                })
+                .catch(error => {
+                    console.error("Error starting new restock:", error);
+                    displayToast("Failed to start new restock.", 'danger');
+                });
+            } else {
+                // If a restock exists, update its items
+                currentRestockRef.child('items').update(restockUpdate)
+                    .then(() => {
+                        displayToast("Items added/updated in current restock!", 'success');
+                        temporarySelectedItems = {}; // Clear temporary selection
+                        temporaryNewMasterItems = {}; // Clear temporary new items
+                        showScreen('current-restock-screen');
+                    })
+                    .catch(error => {
+                        console.error("Error updating current restock items:", error);
+                        displayToast("Failed to update current restock items.", 'danger');
+                    });
+            }
+        })
+        .catch(error => {
+            console.error("Error saving new master items:", error);
+            displayToast("Failed to save new master items.", 'danger');
+        });
+}
+
+
+// --- Global Event Listeners (outside functions, attached once) ---
+
+// Listener for input changes on the "Select Items" screen (unselectedItemsList)
+// This updates the temporarySelectedItems as amounts are entered.
+unselectedItemsList.addEventListener('input', (e) => {
+    if (e.target.classList.contains('item-amount-input')) {
+        const amountInput = e.target;
+        const listItem = amountInput.closest('.item-row');
+        const itemId = listItem.getAttribute('data-item-id');
+        const amount = parseInt(amountInput.value, 10);
+
+        // Update visual state (selected class)
+        if (amount > 0) {
+            listItem.classList.add('selected');
+        } else {
+            listItem.classList.remove('selected');
+        }
+
+        // Update temporarySelectedItems
+        const itemName = listItem.querySelector('span').textContent; // Get item name from the span
+        if (amount > 0) {
+            temporarySelectedItems[itemId] = {
+                name: itemName,
+                amount: amount,
+                checked: false // Default to unchecked for new additions
+            };
+        } else {
+            // If amount is 0 or empty, remove from temporarySelectedItems
+            delete temporarySelectedItems[itemId];
+        }
+    }
+});
+
+// Listener for newMasterItemModal shown event (to auto-focus an input)
+newMasterItemModalElement.addEventListener('shown.bs.modal', function () {
+    newMasterItemNameInput.focus();
+});
+
+
+// Initial app load
+document.addEventListener('DOMContentLoaded', initializeApp);
 

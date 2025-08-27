@@ -2,166 +2,169 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <!-- <meta name="viewport" content="width=device-width, initial-scale=1.0">-->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>StockFlow - Real-time Stock Management</title>
     <!-- Bootstrap CSS -->
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
-    <!-- Bootstrap Icons (for + and trash icons etc.) -->
+    <!-- Bootstrap Icons -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css">
     <style>
-        /* Custom styles for your app */
-        body {
+        /* Custom styles for the app */
+        html, body {
+            height: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden; /* Prevent body scroll if content overflows, scroll specific divs instead */
+        }
+        .container-fluid {
+            height: 100%;
             display: flex;
             flex-direction: column;
-            min-height: 100vh;
         }
-        main {
-            flex: 1;
-            padding-bottom: 70px; /* Space for fixed footer */
-        }
-        .footer-fixed-bottom {
-            position: fixed;
-            bottom: 0;
-            width: 100%;
-            background-color: white; /* Or your preferred footer background */
-            box-shadow: 0 -2px 5px rgba(0,0,0,0.1);
-            z-index: 1000; /* Ensure it stays on top */
-            padding: 10px 0;
-        }
-        .item-row.selected {
-            background-color: #d4edda !important; /* Bootstrap success light green */
+        .list-group {
+            flex-grow: 1; /* Make list group take available vertical space */
+            overflow-y: auto; /* Enable scrolling for lists if content overflows */
         }
         .item-list-item-checked {
-            background-color: #e2f2e5; /* Lighter shade for checked items */
+            background-color: #e9ecef; /* Light gray background for checked items */
+            color: #6c757d; /* Muted text color for checked items */
+            text-decoration: line-through; /* Strikethrough for checked items */
         }
-        .offcanvas-body {
-            overflow-y: auto;
-        }
-        .offcanvas-header {
-            border-bottom: 1px solid #eee;
-        }
-        .history-day-header {
-            font-weight: bold;
-            margin-top: 15px;
-            margin-bottom: 5px;
-            color: #333;
-        }
-        .history-restock-entry {
-            padding: 8px 10px;
-            cursor: pointer;
-            border-radius: 5px;
-            transition: background-color 0.2s;
-        }
-        .history-restock-entry:hover {
-            background-color: #f8f9fa;
-        }
-        .history-restock-entry.active {
-            background-color: #e9ecef;
+        /* Styles for the selected items in the unselectedItemsList */
+        .item-row.selected {
+            background-color: #e0f7fa; /* Light blue background for selected items */
         }
     </style>
 </head>
 <body>
+    <!-- Main App Container -->
+    <div class="container-fluid py-3 h-100 d-flex flex-column">
 
-    <!-- Header -->
-    <header class="navbar navbar-expand-lg navbar-light bg-light shadow-sm">
-        <div class="container-fluid">
-            <button class="btn btn-outline-secondary" id="historyButton" type="button" data-bs-toggle="offcanvas" data-bs-target="#historyOffcanvas" aria-controls="historyOffcanvas">
-                <i class="bi bi-clock-history"></i>
-            </button>
-            <span class="navbar-brand mx-auto text-center fw-bold">StockFlow</span>
-            <button class="btn btn-success" id="actionButton">
-                <i class="bi bi-plus-lg"></i>
-            </button>
-        </div>
-    </header>
-
-    <!-- Main Content Area -->
-    <main class="container mt-3">
-        <h4 id="currentRestockHeader" class="text-center mb-4"></h4>
-        <!-- Messages for no restock/no items - now they are siblings to restockItemsList -->
-        <div id="noRestockMessage" class="alert alert-info text-center d-none" role="alert">
-            There are no restocks in progress. Press the "<i class="bi bi-plus-lg"></i>" button to start one!
-        </div>
-        <div id="noItemsMessage" class="alert alert-warning text-center d-none" role="alert">
-            No items in this restock. Press "Items" to add some!
+        <!-- Header -->
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <button class="btn btn-secondary" id="historyButton"><i class="bi bi-clock-history"></i> History</button>
+            <h1 class="text-center flex-grow-1 mb-0">StockFlow</h1>
+            <!-- Changed "Items" button to "+" button -->
+            <button class="btn btn-success" id="plusButton"><i class="bi bi-plus-lg"></i></button>
         </div>
 
-        <div id="restockItemsList" class="list-group mb-5">
-            <!-- Items for the current restock will be rendered here -->
+        <!-- ***** CURRENT RESTOCK SCREEN ***** -->
+        <div id="current-restock-screen" class="d-flex flex-column flex-grow-1">
+            <!-- Current Restock Header (will be dynamic) -->
+            <h2 id="currentRestockHeader" class="text-center mb-3"></h2>
+
+            <!-- Message for no current restock -->
+            <div id="noRestockMessage" class="alert alert-info text-center d-none" role="alert">
+                There are no restocks in progress. Press the "<i class="bi bi-plus-lg"></i>" button to start one!
+            </div>
+
+            <!-- Message for no items in current restock -->
+            <div id="noItemsMessage" class="alert alert-warning text-center d-none" role="alert">
+                No items in this restock. Press "Items" to add some!
+            </div>
+
+            <!-- List of items in current restock -->
+            <div class="list-group flex-grow-1 overflow-auto mb-3" id="restockItemsList">
+                <!-- Items will be dynamically loaded here -->
+            </div>
+
+            <!-- Footer for current restock (Share, Move to History) -->
+            <div id="restockFooter" class="d-flex justify-content-between mt-auto">
+                <button class="btn btn-info flex-fill me-1" id="shareButton"><i class="bi bi-share"></i> Share</button>
+                <!-- Renamed Finish button to Move to History button -->
+                <button class="btn btn-primary flex-fill ms-1" id="moveToHistoryButton"><i class="bi bi-archive"></i> Move to History</button>
+            </div>
         </div>
-    </main>
+        <!-- ***** END CURRENT RESTOCK SCREEN ***** -->
 
-
-
-    <!-- Footer -->
-    <footer class="footer-fixed-bottom d-none" id="restockFooter">
-        <div class="container d-flex justify-content-around">
-            <button class="btn btn-secondary flex-fill mx-1" id="itemsButton">
-                <i class="bi bi-pencil-square"></i> Items
-            </button>
-            <button class="btn btn-info flex-fill mx-1" id="shareButton">
-                <i class="bi bi-whatsapp"></i> Share
-            </button>
-            <button class="btn btn-primary flex-fill mx-1" id="finishButton">
-                Finish
-            </button>
+        <!-- ***** SELECT ITEMS SCREEN (INITIALLY HIDDEN) ***** -->
+        <div id="select-items-screen" class="d-none flex-column flex-grow-1">
+            <h2 class="text-center mb-3">Select Items</h2>
+            <div class="list-group flex-grow-1 overflow-auto mb-3" id="unselectedItemsList">
+                <!-- Unselected items for current selection will go here -->
+            </div>
+            <div class="d-flex justify-content-between mt-auto">
+                <!-- Add New Item button -->
+                <button class="btn btn-success flex-fill me-1" id="addNewMasterItemButton"><i class="bi bi-plus-circle"></i> New Item</button>
+                <!-- Next button -->
+                <button class="btn btn-primary flex-fill ms-1" id="nextButton">Next <i class="bi bi-arrow-right-circle"></i></button>
+            </div>
         </div>
-    </footer>
+        <!-- ***** END SELECT ITEMS SCREEN ***** -->
 
-    <!-- History Offcanvas (Sidebar) -->
-    <div class="offcanvas offcanvas-start" tabindex="-1" id="historyOffcanvas" aria-labelledby="historyOffcanvasLabel">
-        <div class="offcanvas-header">
-            <h5 class="offcanvas-title" id="historyOffcanvasLabel">Restock History</h5>
-            <button type="button" class="btn-close text-reset" data-bs-dismiss="offcanvas" aria-label="Close"></button>
-        </div>
-        <div class="offcanvas-body" id="historyList">
-            <!-- History entries will be loaded here -->
-            <p id="noHistoryMessage" class="text-muted text-center mt-3">No restocks in history yet.</p>
-        </div>
-    </div>
+    </div> <!-- End Main App Container -->
 
-    <!-- Items Selection Modal -->
-    <div class="modal fade" id="itemsModal" tabindex="-1" aria-labelledby="itemsModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+    <!-- ***** NEW MASTER ITEM MODAL ***** -->
+    <div class="modal fade" id="newMasterItemModal" tabindex="-1" aria-labelledby="newMasterItemModalLabel" aria-hidden="true">
+        <div class="modal-dialog">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h5 class="modal-title" id="itemsModalLabel">Select Items for Restock</h5>
+                    <h5 class="modal-title" id="newMasterItemModalLabel">Add New Master Item</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <ul class="list-group" id="allItemsList">
-                        <!-- All available items will be listed here with input fields -->
-                    </ul>
-
-                    <hr>
-                    <h6>Add New Item:</h6>
-                    <div class="input-group mb-3">
-                        <input type="text" class="form-control" placeholder="Item Name" id="newItemNameInput">
+                    <div class="mb-3">
+                        <label for="newMasterItemNameInput" class="form-label">Item Name</label>
+                        <input type="text" class="form-control" id="newMasterItemNameInput" required>
                     </div>
-                    <div class="input-group mb-3">
-                        <input type="text" class="form-control" placeholder="Code Name (optional)" id="newItemCodeNameInput">
+                    <div class="mb-3">
+                        <label for="newMasterItemCodeNameInput" class="form-label">Code Name (Optional)</label>
+                        <input type="text" class="form-control" id="newMasterItemCodeNameInput">
                     </div>
-                    <div class="input-group">
-                        <span class="input-group-text">Amount</span>
-                        <input type="text" class="form-control" placeholder="0" id="newItemAmountInput" min="0"
-                            inputmode="numeric" pattern="[0-9]*" name="new_item_amount"> <!-- ADDED name attribute -->
+                    <div class="mb-3">
+                        <label for="newMasterItemCategorySelect" class="form-label">Category</label>
+                        <select class="form-select" id="newMasterItemCategorySelect">
+                            <option value="">Select Category</option>
+                            <option value="pastry">Pastry</option>
+                            <option value="milk">Milk</option>
+                            <!-- Extend these options based on your Firebase categories -->
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label for="newMasterItemAmountInput" class="form-label">Amount to Add (for current selection)</label>
+                        <input type="number" class="form-control" id="newMasterItemAmountInput" min="0" value="0">
                     </div>
                 </div>
                 <div class="modal-footer">
-                    <button type="button" class="btn btn-warning" id="addNewItemAndOptionalSelect">Add New Item</button>
-                    <button type="button" class="btn btn-success" id="addSelectedItemsBtn">Add Items to Restock</button>
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="saveNewMasterItemButton">Save Item</button>
                 </div>
             </div>
         </div>
     </div>
+    <!-- ***** END NEW MASTER ITEM MODAL ***** -->
 
-    <!-- Bootstrap JS (bundle includes Popper) -->
+    <!-- HISTORY OFFCAVANAS (Unchanged) -->
+    <div class="offcanvas offcanvas-end" tabindex="-1" id="historyOffcanvas" aria-labelledby="historyOffcanvasLabel">
+        <div class="offcanvas-header">
+            <h5 class="offcanvas-title" id="historyOffcanvasLabel">Restock History</h5>
+            <button type="button" class="btn-close" data-bs-dismiss="offcanvas" aria-label="Close"></button>
+        </div>
+        <div class="offcanvas-body">
+            <div id="historyList" class="list-group">
+                <!-- History items will be loaded here -->
+            </div>
+            <div id="noHistoryMessage" class="alert alert-info text-center mt-3 d-none">
+                No restock history available.
+            </div>
+        </div>
+    </div>
+
+    <!-- TOAST CONTAINER (Unchanged) -->
+    <div class="toast-container position-fixed bottom-0 end-0 p-3">
+        <div id="liveToast" class="toast align-items-center text-bg-success border-0" role="alert" aria-live="assertive" aria-atomic="true">
+            <div class="d-flex">
+                <div class="toast-body">
+                    Hello, world! This is a toast message.
+                </div>
+                <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Close"></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap JS (unchanged) -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
-    <!-- Firebase SDKs -->
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-    <!-- Your app's JavaScript -->
-    <script src="script.js"></script>
+    <!-- Your App's JavaScript -->
+        <script src="script.js" type="module"></script>
 </body>
 </html>
